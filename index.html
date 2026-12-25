@@ -671,14 +671,17 @@ const CONFIG = {
   // (catches more high notes, can add noise). Larger = closer to plain detection.
   whitenHz: 150,
 
-  // Background-noise removal. The background is estimated from many frames across
-  // the whole file. For each frequency bin, the value at the noisePercentile point
-  // (0 to 1) is taken as the "resting" level. Any bin that does not rise above
-  // that level by the strength factor (set by the Noise strength slider) is ignored.
-  // noiseFrames: how many evenly spaced frames are sampled for the estimate.
-  // More frames = more accurate, but slower to start.
+  // Background-noise removal. The background is estimated from evenly spaced
+  // frames across the file. For each frequency bin, the value at the
+  // noisePercentile point (0 to 1) is taken as the "resting" level.
+  // noiseFrames: how many frames are sampled for the estimate. More frames =
+  // more accurate, but slower to start.
   noiseFrames: 400,
-  noisePercentile: 0.2,
+  noisePercentile: 0.1,   // lowered from 0.2 so the floor isn't inflated by constant bass
+
+  // Spectral subtraction keeps at least this fraction of each bin's original level,
+  // so a weak note is reduced rather than erased. Raise to be gentler, lower to be stricter.
+  noiseKeep: 0.15,
 
   // Harmonic filter (polyphonic mode only). A weaker peak whose frequency is an
   // integer multiple (2x to 6x) of a stronger peak is treated as a harmonic and
@@ -732,12 +735,13 @@ const CONFIG = {
 /* -----------------------------------------------------------------------
    HOW BACKGROUND-NOISE REMOVAL WORKS
    Before detection, the app measures each frequency's "resting" level across
-   the file (the noisePercentile point of its level over time). Background
-   hiss, hum, room tone and steady pads sit near that resting level, so they
-   are gated out. A note that rises well above its own resting level survives.
-   Noise strength maps to a multiplier: 1 = 1.3x resting level (gentle),
-   10 = 4.0x (aggressive). Higher values remove more quiet sound, which can
-   also remove soft notes and sustained drones that never stop.
+   the file (the noisePercentile point of its level over time). That resting
+   level is subtracted from every frame's spectrum, scaled by Noise strength.
+   Each bin is reduced but never below noiseKeep of its original value, so
+   weak notes are weakened rather than erased. Loudness and velocity still
+   use the unmodified spectrum.
+   Noise strength maps to a subtraction factor: 1 = 0.52 (gentle), 10 = 1.60
+   (aggressive). Values near 1.0 remove the background level almost exactly.
    ----------------------------------------------------------------------- */
 
 /* -----------------------------------------------------------------------
@@ -1204,8 +1208,9 @@ async function detectFrames(samples, sr, mode, threshold, noise, onProgress) {
   const win = new Float64Array(N);
   for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
   const re = new Float64Array(N), im = new Float64Array(N);
-  const mag = new Float64Array(half);     // raw magnitudes (loudness)
-  const det = new Float64Array(half);     // whitened magnitudes (detection)
+  const mag = new Float64Array(half);     // raw magnitudes (loudness, octave guard)
+  const clean = new Float64Array(half);   // background-subtracted magnitudes
+  const det = new Float64Array(half);     // whitened clean magnitudes (detection)
   const prefix = new Float64Array(half + 1);
   const binHz = sr / N;
   const halfWin = Math.max(2, Math.round(CONFIG.whitenHz / binHz));
@@ -1222,11 +1227,21 @@ async function detectFrames(samples, sr, mode, threshold, noise, onProgress) {
     let rawMax = 0;
     for (let k = 0; k < half; k++) {
       mag[k] = Math.hypot(re[k], im[k]);
-      // Background-noise gate: bins that don't rise above their resting level are silenced.
-      if (noise.floor && mag[k] < noise.ratio * noise.floor[k]) mag[k] = 0;
       if (mag[k] > rawMax) rawMax = mag[k];
     }
-    whitenSpectrum(mag, det, halfWin, prefix);
+
+    // Spectral subtraction: remove the estimated background from each bin.
+    // Bins are reduced, not zeroed, so weak notes keep their shape.
+    if (noise.floor) {
+      for (let k = 0; k < half; k++) {
+        const m = mag[k];
+        clean[k] = Math.max(m - noise.alpha * noise.floor[k], CONFIG.noiseKeep * m);
+      }
+    } else {
+      clean.set(mag);
+    }
+
+    whitenSpectrum(clean, det, halfWin, prefix);
 
     let detMax = 0;
     for (let k = kMin; k <= kMax; k++) if (det[k] > detMax) detMax = det[k];
@@ -1405,9 +1420,10 @@ async function runAnalysis() {
   const threshold = (+dom.sens.value) / 100;
   const minSec = (+dom.minLen.value) / 1000;
 
-  // Noise removal: strength 1 to 10 maps to a multiplier of 1.3x to 4.0x the resting level.
+  // Strength 1 to 10 maps to a subtraction factor of 0.52 to 1.60.
+  // Values near 1.0 remove the background level almost exactly.
   const N = CONFIG.fftSize, H = CONFIG.hop, half = N / 2;
-  const noise = { floor: null, ratio: 1 + (+dom.denoiseAmt.value) * 0.3 };
+  const noise = { floor: null, alpha: 0.4 + (+dom.denoiseAmt.value) * 0.12 };
   if (dom.denoise.checked) {
     setStatus('Measuring background noise…');
     await new Promise(r => setTimeout(r, 0));   // let the status text paint first
