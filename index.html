@@ -663,49 +663,53 @@ const CONFIG = {
 
   // Pitch search range in Hz. Notes outside this band are ignored.
   minFreq: 55,    // ~A1
-  maxFreq: 4200,  // ~C8. Raised from 2100 so high vocals and flutes are detected.
+  maxFreq: 4200,  // ~C8
 
-  // Spectral whitening width, in Hz, on each side of a bin. Each bin is divided
-  // by the average level within this distance, so a quiet high note is judged
-  // against its own neighborhood instead of a loud bass. Smaller = more local
-  // (catches more high notes, can add noise). Larger = closer to plain detection.
+  // Local-level width, in Hz, used when background removal is off. Each bin is
+  // compared against the average level within this distance, so a quiet note
+  // is judged against its own neighborhood rather than against a loud bass.
   whitenHz: 150,
 
-  // Background-noise removal. The background is estimated from evenly spaced
-  // frames across the file. For each frequency bin, the value at the
-  // noisePercentile point (0 to 1) is taken as the "resting" level.
-  // noiseFrames: how many frames are sampled for the estimate. More frames =
-  // more accurate, but slower to start.
+  // Background-noise model. For each frequency bin, the value at the
+  // noisePercentile point across noiseFrames evenly spaced frames is the
+  // "resting" level. Steady hiss, hum and room tone sit at this level.
   noiseFrames: 400,
-  noisePercentile: 0.1,   // lowered from 0.2 so the floor isn't inflated by constant bass
+  noisePercentile: 0.1,
 
-  // Spectral subtraction keeps at least this fraction of each bin's original level,
-  // so a weak note is reduced rather than erased. Raise to be gentler, lower to be stricter.
-  noiseKeep: 0.15,
+  // Detection gate. A bin can become a note only if it stands this many times
+  // above its reference level (resting level when noise removal is on, local
+  // level when it is off). The Sensitivity slider sets the gate:
+  //   gate = 1 + sensitivity x snrPerSens
+  // At the default sensitivity of 12 and snrPerSens 0.2, the gate is 3.4x.
+  snrPerSens: 0.2,
 
-  // Harmonic filter (polyphonic mode only). A weaker peak whose frequency is an
-  // integer multiple (2x to 6x) of a stronger peak is treated as a harmonic and
-  // dropped if its level is below this fraction of that stronger peak. Lower =
-  // stricter (removes more harmonics but may also drop real octaves). Typical: 0.5 to 0.8.
+  // Bins quieter than this fraction of the frame's loudest bin are ignored
+  // outright. This stops quiet passages, where the resting level is tiny, from
+  // producing ghost notes out of hiss.
+  absGate: 0.01,
+
+  // Monophonic harmonic-sum weights for harmonics 1, 2, 3... Harmonics are
+  // summed in log form, so a loud partial cannot outvote a quieter fundamental.
+  harmWeights: [1, 0.9, 0.8, 0.7, 0.6],
+
+  // Polyphonic mode only. A weaker peak whose frequency is an integer multiple
+  // (2x to 6x) of a stronger peak is treated as a harmonic and dropped if its
+  // level is below this fraction of that stronger peak. Lower = stricter.
   harmonicRatio: 0.6,
 
   // Allow this many consecutive silent frames inside one note before ending it.
-  // This stops a note from being chopped into pieces by brief detection dropouts.
   gapFrames: 1,
 
   // Monophonic smoothing: each single-note frame takes the most common pitch
-  // within this many frames on either side. Higher = steadier pitch, but
-  // fast melody changes can get rounded off. 3 frames is about ±140 ms.
+  // within this many frames on either side. 3 frames is about ±140 ms.
   smoothRadius: 3,
 
   // Notes of the same pitch separated by a gap shorter than this (ms) are
-  // merged into one note. Fixes notes chopped by brief detection dropouts.
+  // merged into one note.
   mergeGapMs: 60,
 
-  // Clarity score reference level. A note's average frame level (0 to 1, relative
-  // to the loudest peak in each frame) at or above this value counts as fully loud.
-  // Quieter notes get a proportionally lower loudness score. Lower = more notes
-  // count as loud; higher = quiet notes are judged as unclear more often.
+  // Clarity score reference level. A note's average loudness (0 to 1, relative
+  // to the loudest bin in each frame) at or above this value counts as fully loud.
   clarityLevelRef: 0.25,
 
   // MIDI ticks per quarter note. 480 is a common, FL-compatible resolution.
@@ -716,44 +720,38 @@ const CONFIG = {
 };
 
 /* -----------------------------------------------------------------------
-   HOW THE SENSITIVITY SLIDER WORKS
-   Each frame is compared against its own neighborhood (whitening). A candidate
-   pitch is accepted only if its whitened level is at least
-   (sensitivity % x the strongest whitened peak in that frame).
-     - Lower value  -> more notes detected, but more ghost notes from noise.
-     - Higher value -> only strong, clear notes survive; quiet notes vanish.
-   ----------------------------------------------------------------------- */
-
-/* -----------------------------------------------------------------------
-   HOW THE MIN NOTE LENGTH SLIDER WORKS
-   After frames are grouped into continuous notes, any note shorter than
-   this many milliseconds is discarded as a noise glitch. Raise it to
-   remove flicker and fast false triggers; lower it to keep short notes
-   like fast trills or staccato passages.
+   HOW DETECTION WORKS
+   Each frame's spectrum is divided by a reference level for every bin, which
+   gives a signal-to-noise ratio (SNR). A bin is a candidate note only if its
+   SNR clears the gate set by the Sensitivity slider. Because each bin is judged
+   against its own reference, a loud bass does not hide a quieter high note.
+     - Lower sensitivity  -> lower gate -> more notes, more ghosts.
+     - Higher sensitivity -> higher gate -> only clear notes survive.
    ----------------------------------------------------------------------- */
 
 /* -----------------------------------------------------------------------
    HOW BACKGROUND-NOISE REMOVAL WORKS
-   Before detection, the app measures each frequency's "resting" level across
-   the file (the noisePercentile point of its level over time). That resting
-   level is subtracted from every frame's spectrum, scaled by Noise strength.
-   Each bin is reduced but never below noiseKeep of its original value, so
-   weak notes are weakened rather than erased. Loudness and velocity still
-   use the unmodified spectrum.
-   Noise strength maps to a subtraction factor: 1 = 0.52 (gentle), 10 = 1.60
-   (aggressive). Values near 1.0 remove the background level almost exactly.
+   Before detection, the app records each frequency's resting level across the
+   file (CONFIG.noisePercentile). Noise strength (1 to 10) scales that level:
+     margin = 0.5 + 0.1 x strength   (default strength 4 gives 0.9)
+   Higher strength raises the reference, so bins need more energy to count as
+   notes. Background is accounted for by division, not subtraction, so a weak
+   note keeps its full shape and is only lost if it really sits at the floor.
+   ----------------------------------------------------------------------- */
+
+/* -----------------------------------------------------------------------
+   HOW THE MIN NOTE LENGTH SLIDER WORKS
+   Any note shorter than this many milliseconds is discarded as a glitch.
    ----------------------------------------------------------------------- */
 
 /* -----------------------------------------------------------------------
    HOW THE CLARITY SCORE AND THRESHOLD WORK
    Every detected note gets a clarity score from 0 to 100:
-     presence  = fraction of frames inside the note where the pitch was
-                 actually detected (gaps lower this value).
+     presence  = fraction of frames inside the note where the pitch was detected.
      loudness  = average frame level of the note, scaled by clarityLevelRef.
      clarity   = 100 x presence x loudness.
-   With "Hide unclear notes" on, notes scoring below the Clarity threshold
-   are removed from the preview and the MIDI export. They still appear as
-   dim outlines in the piano roll so you can see what was filtered out.
+   With "Hide unclear notes" on, notes below the Clarity threshold are removed
+   from the preview and the MIDI export. They still appear as dim outlines.
    ----------------------------------------------------------------------- */
 
 /* =====================================================================
@@ -1082,10 +1080,21 @@ function parabolic(mag, k) {
   return k + (d === 0 ? 0 : 0.5 * (a - c) / d);
 }
 
-/* Estimates the background level of every frequency bin. It takes evenly
-   spaced frames across the whole file and, for each bin, picks the value at
-   the CONFIG.noisePercentile point. A steady hiss or hum always sits near this
-   value, while notes rise above it only while they sound. */
+// Local average of each bin over ±halfWin bins, computed with prefix sums.
+function localMean(mag, out, halfWin, prefix) {
+  const n = mag.length;
+  prefix[0] = 0;
+  for (let k = 0; k < n; k++) prefix[k + 1] = prefix[k] + mag[k];
+  for (let k = 0; k < n; k++) {
+    const a = Math.max(0, k - halfWin), b = Math.min(n, k + halfWin + 1);
+    out[k] = (prefix[b] - prefix[a]) / (b - a) + 1e-12;
+  }
+}
+
+/* Estimates the resting level of every frequency bin. It samples evenly
+   spaced frames across the whole file and, for each bin, takes the value at
+   the CONFIG.noisePercentile point. Notes rise above this level only while
+   they sound, so the resting level is what background noise looks like. */
 function estimateNoiseFloor(samples, N, H, fft, win, re, im, half) {
   const total = Math.max(0, Math.floor((samples.length - N) / H) + 1);
   if (total === 0) return null;
@@ -1113,17 +1122,22 @@ function estimateNoiseFloor(samples, N, H, fft, win, re, im, half) {
   return floor;
 }
 
-/* Monophonic: picks ONE fundamental per frame using a harmonic sum on the
-   whitened spectrum (det), so loud bass can't hide quieter high notes.
-   The octave guard checks real energy (raw). Loudness, used for velocity
-   and clarity, comes from the raw spectrum. */
-function monoFrame(det, raw, detMax, rawMax, kMin, kMax, binHz, threshold) {
-  if (detMax === 0) return [];
+/* Monophonic: picks ONE fundamental per frame. Candidates are scored with a
+   harmonic sum over log-compressed SNR values, so loud partials compress
+   and cannot dominate. An octave guard prefers the half-frequency when it
+   carries real energy. The gate is applied to the chosen pitch's SNR. */
+function monoFrame(lg, snr, mag, rawMax, kMin, kMax, binHz, snrMin) {
+  const W = CONFIG.harmWeights, nH = W.length, n = mag.length;
   const score = k => {
     let s = 0;
-    for (let h = 1; h <= 4; h++) { const b = h * k; if (b < det.length) s += det[b]; }
+    for (let h = 1; h <= nH; h++) {
+      const b = h * k;
+      if (b >= n) break;
+      s += W[h - 1] * lg[b];
+    }
     return s;
   };
+
   let bestK = -1, bestScore = 0;
   for (let k = kMin; k <= kMax; k++) {
     const s = score(k);
@@ -1131,32 +1145,27 @@ function monoFrame(det, raw, detMax, rawMax, kMin, kMax, binHz, threshold) {
   }
   if (bestK < 0) return [];
 
-  // Octave guard: prefer the half-frequency if it carries strong real energy.
-  const half = Math.round(bestK / 2);
-  if (half >= kMin && raw[half] >= 0.6 * raw[bestK] && score(half) >= 0.8 * bestScore) {
-    bestK = half;
+  // Octave guard: a sub-octave with strong real energy is the true fundamental.
+  const sub = Math.round(bestK / 2);
+  if (sub >= kMin && mag[sub] >= 0.6 * mag[bestK] && score(sub) >= 0.8 * bestScore) {
+    bestK = sub;
   }
 
-  // Sensitivity is applied to the whitened level, so it works the same
-  // whether the note is in the bass or in the treble.
-  if (det[bestK] / detMax < threshold) return [];
+  if (snr[bestK] < snrMin) return [];
 
-  const f = parabolic(det, bestK) * binHz;
-  const loud = raw[bestK] / rawMax;
+  const f = parabolic(mag, bestK) * binHz;
+  const loud = mag[bestK] / rawMax;
   return [{ midi: freqToMidi(f), vel: velocity(loud), level: loud }];
 }
 
-/* Polyphonic: finds local peaks on the whitened spectrum so quiet high
-   notes survive, then removes harmonics using the raw spectrum (whitening
-   would otherwise boost weak overtones into false notes). Keeps up to 120
-   peaks per frame so loud low notes can't crowd out high ones. */
-function polyFrame(det, raw, detMax, rawMax, kMin, kMax, binHz, threshold) {
-  if (detMax === 0) return [];
+/* Polyphonic: finds local peaks in the SNR spectrum that clear the gate,
+   removes harmonics using raw levels (CONFIG.harmonicRatio), and keeps up to
+   120 peaks per frame so loud low notes cannot crowd out high ones. */
+function polyFrame(snr, mag, rawMax, kMin, kMax, binHz, snrMin) {
   const peaks = [];
-  const cut = threshold * detMax;
   for (let k = kMin; k <= kMax; k++) {
-    if (det[k] >= cut && det[k] > det[k - 1] && det[k] >= det[k + 1]) {
-      peaks.push({ f: parabolic(det, k) * binHz, m: raw[k] });
+    if (snr[k] >= snrMin && snr[k] > snr[k - 1] && snr[k] >= snr[k + 1]) {
+      peaks.push({ f: parabolic(mag, k) * binHz, m: mag[k] });
     }
   }
   peaks.sort((x, y) => y.m - x.m);
@@ -1186,31 +1195,18 @@ function polyFrame(det, raw, detMax, rawMax, kMin, kMax, binHz, threshold) {
   return [...best.values()];
 }
 
-/* Spectral whitening: divides each bin by the average magnitude of the bins
-   around it (within halfWin bins). After this, a quiet high note that stands
-   out from its neighbors scores as high as a loud bass note does. The raw
-   spectrum is still used for loudness, so velocity and clarity stay accurate. */
-function whitenSpectrum(mag, out, halfWin, prefix) {
-  const n = mag.length;
-  prefix[0] = 0;
-  for (let k = 0; k < n; k++) prefix[k + 1] = prefix[k] + mag[k];
-  for (let k = 0; k < n; k++) {
-    const a = Math.max(0, k - halfWin), b = Math.min(n, k + halfWin + 1);
-    out[k] = mag[k] / ((prefix[b] - prefix[a]) / (b - a) + 1e-12);
-  }
-}
-
 /* Runs the detector over the whole file. Yields to the UI every 150 frames
    so the page stays responsive during long files. */
-async function detectFrames(samples, sr, mode, threshold, noise, onProgress) {
+async function detectFrames(samples, sr, mode, snrMin, noise, onProgress) {
   const N = CONFIG.fftSize, H = CONFIG.hop, half = N / 2;
   const fft = makeFFT(N);
   const win = new Float64Array(N);
   for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
   const re = new Float64Array(N), im = new Float64Array(N);
-  const mag = new Float64Array(half);     // raw magnitudes (loudness, octave guard)
-  const clean = new Float64Array(half);   // background-subtracted magnitudes
-  const det = new Float64Array(half);     // whitened clean magnitudes (detection)
+  const mag = new Float64Array(half);     // raw magnitudes (loudness and frequency)
+  const ref = new Float64Array(half);     // reference level each bin is judged against
+  const snr = new Float64Array(half);     // signal-to-noise ratio per bin
+  const lg = new Float64Array(half);      // log-compressed SNR (mono harmonic sum)
   const prefix = new Float64Array(half + 1);
   const binHz = sr / N;
   const halfWin = Math.max(2, Math.round(CONFIG.whitenHz / binHz));
@@ -1230,25 +1226,24 @@ async function detectFrames(samples, sr, mode, threshold, noise, onProgress) {
       if (mag[k] > rawMax) rawMax = mag[k];
     }
 
-    // Spectral subtraction: remove the estimated background from each bin.
-    // Bins are reduced, not zeroed, so weak notes keep their shape.
+    // Reference level: the measured resting level when noise removal is on,
+    // otherwise the average level of nearby bins.
     if (noise.floor) {
-      for (let k = 0; k < half; k++) {
-        const m = mag[k];
-        clean[k] = Math.max(m - noise.alpha * noise.floor[k], CONFIG.noiseKeep * m);
-      }
+      for (let k = 0; k < half; k++) ref[k] = noise.floor[k] * noise.margin + 1e-12;
     } else {
-      clean.set(mag);
+      localMean(mag, ref, halfWin, prefix);
     }
 
-    whitenSpectrum(clean, det, halfWin, prefix);
-
-    let detMax = 0;
-    for (let k = kMin; k <= kMax; k++) if (det[k] > detMax) detMax = det[k];
+    // SNR per bin, with an absolute gate so near-silent bins never count.
+    const absGate = CONFIG.absGate * rawMax;
+    for (let k = 0; k < half; k++) {
+      snr[k] = mag[k] < absGate ? 0 : mag[k] / ref[k];
+      lg[k] = Math.log1p(snr[k]);
+    }
 
     const notesHere = mode === 'mono'
-      ? monoFrame(det, mag, detMax, rawMax, kMin, kMax, binHz, threshold)
-      : polyFrame(det, mag, detMax, rawMax, kMin, kMax, binHz, threshold);
+      ? monoFrame(lg, snr, mag, rawMax, kMin, kMax, binHz, snrMin)
+      : polyFrame(snr, mag, rawMax, kMin, kMax, binHz, snrMin);
     frames.push(notesHere);
 
     if (f % 150 === 0) {
@@ -1390,7 +1385,7 @@ dom.clar.addEventListener('input', () => {
    Analysis flow
    ===================================================================== */
 dom.sens.addEventListener('input', () => {
-  dom.sensVal.textContent = dom.sens.value + '%';
+  dom.sensVal.textContent = dom.sens.value;
 });
 dom.minLen.addEventListener('input', () => {
   dom.minLenVal.textContent = dom.minLen.value + ' ms';
@@ -1417,13 +1412,14 @@ async function runAnalysis() {
   dom.playNotes.disabled = true;
 
   const mode = document.querySelector('input[name=mode]:checked').value;
-  const threshold = (+dom.sens.value) / 100;
   const minSec = (+dom.minLen.value) / 1000;
 
-  // Strength 1 to 10 maps to a subtraction factor of 0.52 to 1.60.
-  // Values near 1.0 remove the background level almost exactly.
+  // Sensitivity sets the SNR gate: 1 + sensitivity x snrPerSens.
+  const snrMin = 1 + (+dom.sens.value) * CONFIG.snrPerSens;
+
+  // Noise strength 1 to 10 maps to a reference margin of 0.6 to 1.5.
   const N = CONFIG.fftSize, H = CONFIG.hop, half = N / 2;
-  const noise = { floor: null, alpha: 0.4 + (+dom.denoiseAmt.value) * 0.12 };
+  const noise = { floor: null, margin: 0.5 + 0.1 * (+dom.denoiseAmt.value) };
   if (dom.denoise.checked) {
     setStatus('Measuring background noise…');
     await new Promise(r => setTimeout(r, 0));   // let the status text paint first
@@ -1434,7 +1430,7 @@ async function runAnalysis() {
   }
 
   setStatus('Analyzing…');
-  const frames = await detectFrames(audioData.samples, audioData.sr, mode, threshold, noise,
+  const frames = await detectFrames(audioData.samples, audioData.sr, mode, snrMin, noise,
     p => setStatus(`Analyzing… ${Math.round(p * 100)}%`));
 
   // Smooth the per-frame results before grouping them into notes.
@@ -1451,14 +1447,14 @@ async function runAnalysis() {
   refreshNotes();
 
   const modeName = mode === 'mono' ? 'monophonic' : 'polyphonic';
-  const cleanTag = noise.floor ? ', background removed' : '';
+  const noiseTag = noise.floor ? ', background removed' : '';
   if (allNotes.length === 0) {
-    setStatus('No notes found. Try a higher sensitivity percentage, lower noise strength, or a different mode.');
+    setStatus('No notes found. Try a higher sensitivity value, a lower noise strength, or a different mode.');
     return;
   }
   const hidden = allNotes.length - notes.length;
   setStatus(`Done. ${notes.length} notes shown` +
-    (hidden ? `, ${hidden} hidden as unclear` : '') + ` (${modeName} mode${cleanTag}).`);
+    (hidden ? `, ${hidden} hidden as unclear` : '') + ` (${modeName} mode${noiseTag}).`);
 }
 
 /* =====================================================================
