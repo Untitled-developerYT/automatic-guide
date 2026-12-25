@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Audio to MIDI Exractor (FL Studio)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Audio to MIDI Extractor (FL Studio)</title>
 <style>
   /* ===================================================================
      THEME
@@ -11,9 +11,10 @@
   :root {
     --bg: #1b1d21; --panel: #25282e; --panel2: #2e3239; --line: #3a3f48;
     --text: #d8dce3; --muted: #8a919c; --accent: #ff8a1f; --accent2: #3ec1d3;
+    --wave-off: #4f5862;
     --tap: 44px;                                   /* minimum comfortable touch target */
     --pad: clamp(10px, 3vw, 20px);                 /* page gutter, scales with screen width */
-    color-scheme: dark;                            /* dark native controls (scrollbars, date pickers) */
+    color-scheme: dark;
   }
 
   /* ===================================================================
@@ -22,7 +23,7 @@
   * { box-sizing: border-box; }
 
   html {
-    -webkit-text-size-adjust: 100%;                /* stop iOS from auto-inflating text */
+    -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
   }
 
@@ -32,8 +33,10 @@
     color: var(--text);
     font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
-    padding-bottom: env(safe-area-inset-bottom);   /* clear the home indicator on iPhone */
+    padding-bottom: env(safe-area-inset-bottom);
   }
+
+  [hidden] { display: none !important; }
 
   /* ===================================================================
      HEADER
@@ -72,8 +75,6 @@
     padding-right: max(var(--pad), env(safe-area-inset-right));
   }
 
-  /* Lets grid children shrink below their content width, which prevents
-     the page from scrolling sideways on narrow screens. */
   main > * { min-width: 0; }
 
   .panel {
@@ -106,6 +107,14 @@
 
   .row + .row { margin-top: 12px; }
 
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 14px;
+  }
+
   /* ===================================================================
      FILE DROP ZONE
      =================================================================== */
@@ -135,6 +144,11 @@
 
   #drop:active { background: #343a43; }
 
+  #drop:focus-visible {
+    outline: 2px solid var(--accent2);
+    outline-offset: 2px;
+  }
+
   #drop small {
     display: block;
     margin-top: 6px;
@@ -146,7 +160,7 @@
     margin-top: 8px;
     font-size: 12px;
     color: var(--muted);
-    overflow-wrap: anywhere;   /* long file names wrap instead of overflowing */
+    overflow-wrap: anywhere;
   }
 
   /* ===================================================================
@@ -162,7 +176,6 @@
     color: var(--muted);
   }
 
-  /* Radio and checkbox rows: plain text on desktop, card-style on mobile (below). */
   label.radio {
     color: var(--text);
     font-size: 14px;
@@ -180,8 +193,7 @@
     cursor: pointer;
   }
 
-  input[type=number],
-  select {
+  input[type=number] {
     background: #15171a;
     color: var(--text);
     border: 1px solid var(--line);
@@ -192,13 +204,11 @@
     min-height: 38px;
   }
 
-  input[type=number]:focus-visible,
-  select:focus-visible {
+  input[type=number]:focus-visible {
     outline: 2px solid var(--accent2);
     outline-offset: 1px;
   }
 
-  /* Range sliders: custom track and thumb so they look the same on every platform. */
   input[type=range] {
     -webkit-appearance: none;
     appearance: none;
@@ -220,7 +230,7 @@
     -webkit-appearance: none;
     width: 20px;
     height: 20px;
-    margin-top: -8px;          /* (track height - thumb height) / 2 */
+    margin-top: -8px;
     border: none;
     border-radius: 50%;
     background: var(--accent);
@@ -248,16 +258,12 @@
     border-radius: 4px;
   }
 
-  /* Slider labels: the value text sits beside the slider. */
   label:has(> input[type=range]) {
     flex: 1 1 260px;
     min-width: 0;
   }
 
-  /* BPM box. The inline width in the HTML is overridden here. */
-  #bpm {
-    width: 96px !important;
-  }
+  #bpm { width: 96px; }
 
   /* ===================================================================
      BUTTONS
@@ -272,14 +278,13 @@
     border: 1px solid var(--line);
     border-radius: 6px;
     cursor: pointer;
-    touch-action: manipulation;         /* removes the 300 ms tap delay */
+    touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     transition: border-color .15s, background-color .15s, transform .05s;
   }
 
   button:active:not(:disabled) { transform: scale(.98); }
 
-  /* Hover styling only on devices that actually have a hover state. */
   @media (hover: hover) {
     button:hover:not(:disabled) { border-color: var(--accent); }
   }
@@ -301,18 +306,99 @@
     font-weight: 600;
   }
 
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-    margin-top: 14px;
-  }
-
-  .actions button { flex: 1 1 auto; }
+  .actions button { flex: 0 1 auto; }
 
   /* ===================================================================
-     STATUS, STATS, AUDIO, CANVASES
+     CUSTOM PLAYER
+     =================================================================== */
+  .player {
+    display: grid;
+    gap: 10px;
+  }
+
+  .transport {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .icon-btn {
+    flex: 0 0 auto;
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 50%;
+    display: inline-grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .3px;
+  }
+
+  .icon-btn.play {
+    width: 52px;
+    height: 52px;
+    min-height: 52px;
+    background: var(--accent);
+    color: #111;
+    border-color: var(--accent);
+  }
+
+  .icon-btn svg {
+    width: 22px;
+    height: 22px;
+    fill: currentColor;
+  }
+
+  .icon-btn .ico-pause { display: none; }
+  .icon-btn.is-playing .ico-play { display: none; }
+  .icon-btn.is-playing .ico-pause { display: block; }
+
+  .meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+  }
+
+  .meta .title {
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .time {
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  #wave {
+    display: block;
+    width: 100%;
+    height: clamp(72px, 16vw, 100px);
+    background: #131417;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    cursor: pointer;
+    touch-action: none;             /* lets finger dragging scrub the waveform */
+  }
+
+  #wave:focus-visible {
+    outline: 2px solid var(--accent2);
+    outline-offset: 2px;
+  }
+
+  .hint {
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* ===================================================================
+     STATUS, STATS, CANVASES
      =================================================================== */
   #status {
     flex: 1 1 200px;
@@ -329,31 +415,11 @@
     overflow-wrap: anywhere;
   }
 
-  audio {
-    display: block;
-    width: 100%;
-    min-height: 40px;
-  }
-
-  /* Canvases default to the width of their container. The piano roll is
-     excluded because the script sets its width in pixels. */
-  canvas {
-    display: block;
-    background: #131417;
-    border-radius: 4px;
-  }
-
-  #wave {
-    width: 100%;
-    height: clamp(64px, 16vw, 90px);
-    margin-top: 8px;
-  }
-
   #roll-wrap {
     position: relative;
     overflow: auto;
-    -webkit-overflow-scrolling: touch;  /* momentum scrolling on iOS */
-    overscroll-behavior: contain;       /* scrolling the roll won't scroll the whole page */
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
     max-height: min(420px, 55vh);
     border: 1px solid var(--line);
     border-radius: 4px;
@@ -362,30 +428,22 @@
   }
 
   #roll {
-    max-width: none;                    /* let the script's pixel width take effect */
+    display: block;
+    max-width: none;
+    background: #131417;
     cursor: pointer;
     touch-action: manipulation;
   }
 
-  #stats {
-    margin-top: 8px;
-  }
+  #stats { margin-top: 8px; }
 
-  /* Preview transport buttons */
   #playNotes,
   #stopBtn {
     flex: 1 1 140px;
   }
 
-  #playNotes + .stat,
-  .row > .stat {
-    flex: 1 1 100%;
-  }
-
   /* ===================================================================
      PHONES (below 600px)
-     Stack everything into one column, give controls full-width tap
-     targets, and turn the radio buttons into selectable cards.
      =================================================================== */
   @media (max-width: 599px) {
     header h1 { font-size: 15px; }
@@ -398,15 +456,12 @@
       gap: 10px;
     }
 
-    /* Each slider gets its own full-width row. */
     label:has(> input[type=range]) {
       flex: 1 1 100%;
-      flex-wrap: wrap;
     }
 
     input[type=range] { flex: 1 1 100%; }
 
-    /* Mode and filter options become tappable cards. */
     label.radio {
       flex: 1 1 100%;
       width: 100%;
@@ -424,26 +479,16 @@
       background: #3a2f22;
     }
 
-    #bpm {
-      width: 110px !important;
-    }
+    #bpm { width: 110px; }
 
-    .actions button {
-      flex: 1 1 100%;
-    }
+    .actions button { flex: 1 1 100%; }
 
-    #status {
-      flex-basis: 100%;
-    }
+    #status { flex-basis: 100%; }
 
     #playNotes,
-    #stopBtn {
-      flex: 1 1 100%;
-    }
+    #stopBtn { flex: 1 1 100%; }
 
-    #roll-wrap {
-      max-height: 50vh;
-    }
+    #roll-wrap { max-height: 50vh; }
   }
 
   /* ===================================================================
@@ -456,13 +501,20 @@
 
   /* ===================================================================
      TOUCH SCREENS (any size)
-     Larger targets for fingers. Applies to tablets and phones alike.
      =================================================================== */
   @media (pointer: coarse) {
     button {
       min-height: var(--tap);
       padding: 10px 18px;
       font-size: 15px;
+    }
+
+    .icon-btn,
+    .icon-btn.play {
+      width: 48px;
+      height: 48px;
+      min-height: 48px;
+      padding: 0;
     }
 
     input[type=checkbox],
@@ -477,7 +529,7 @@
     input[type=range]::-webkit-slider-thumb {
       width: 26px;
       height: 26px;
-      margin-top: -10px;        /* (6 - 26) / 2 */
+      margin-top: -10px;
     }
 
     input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; }
@@ -488,7 +540,6 @@
 
   /* ===================================================================
      MOTION PREFERENCE
-     Turns off transitions and smooth scrolling for users who ask for less motion.
      =================================================================== */
   @media (prefers-reduced-motion: reduce) {
     *,
@@ -509,18 +560,34 @@
 
 <main>
   <section class="panel">
-    <div id="drop">
-      <strong>Drop a WAV or MP3 here</strong> or click to browse
+    <div id="drop" role="button" tabindex="0" aria-label="Choose a WAV or MP3 file">
+      <strong>Drop a WAV or MP3 here</strong> or tap to browse
       <small>Processing runs entirely in your browser. Nothing is uploaded.</small>
     </div>
     <input type="file" id="file" accept=".wav,.mp3,audio/wav,audio/mpeg" hidden>
-    <div id="fileName" class="stat" style="margin-top:8px"></div>
+    <div id="fileName" class="stat"></div>
   </section>
 
   <section class="panel">
-    <h2>Original Audio &amp; Waveform</h2>
-    <audio id="player" controls></audio>
-    <canvas id="wave"></canvas>
+    <h2>Original Audio</h2>
+    <div class="player">
+      <div class="transport">
+        <button class="icon-btn" id="pBack" disabled aria-label="Back 5 seconds">−5</button>
+        <button class="icon-btn play" id="pPlay" disabled aria-label="Play">
+          <svg class="ico-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="ico-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+        </button>
+        <button class="icon-btn" id="pFwd" disabled aria-label="Forward 5 seconds">+5</button>
+        <div class="meta">
+          <div class="title" id="pTitle">No file loaded</div>
+          <div class="time" id="pTime">0:00 / 0:00</div>
+        </div>
+      </div>
+      <canvas id="wave" tabindex="0" role="slider" aria-label="Seek position"
+              aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></canvas>
+      <div class="hint">Tap or drag the waveform to seek. Arrow keys also work.</div>
+    </div>
+    <audio id="player" preload="auto"></audio>
   </section>
 
   <section class="panel">
@@ -531,7 +598,7 @@
       <label class="radio"><input type="radio" name="mode" value="poly">
         Polyphonic (chords)</label>
     </div>
-    <div class="row" style="margin-top:10px">
+    <div class="row">
       <label>Sensitivity
         <input type="range" id="sens" min="1" max="50" value="12">
         <span id="sensVal" class="stat"></span>
@@ -540,7 +607,7 @@
         <input type="range" id="minLen" min="20" max="500" value="80">
         <span id="minLenVal" class="stat"></span>
       </label>
-      <label>BPM <input type="number" id="bpm" min="30" max="300" value="120" style="width:80px"></label>
+      <label>BPM <input type="number" id="bpm" min="30" max="300" value="120"></label>
     </div>
     <div class="divider"></div>
     <div class="row">
@@ -551,22 +618,24 @@
         <span id="clarVal" class="stat"></span>
       </label>
     </div>
-    <div class="row" style="margin-top:12px">
+    <div class="actions">
       <button class="primary" id="analyze" disabled>Analyze</button>
       <button id="download" disabled>Download MIDI (.mid)</button>
+    </div>
+    <div class="row" style="margin-top:10px">
       <span id="status"></span>
     </div>
   </section>
 
   <section class="panel">
     <h2>Piano Roll Preview</h2>
-    <div class="row" style="margin-bottom:8px">
+    <div class="row">
       <button id="playNotes" disabled>▶ Preview notes</button>
       <button id="stopBtn" disabled>■ Stop</button>
-      <span class="stat">Click the roll to set the start point.</span>
+      <span class="stat">Tap the roll to set the start point.</span>
     </div>
     <div id="roll-wrap"><canvas id="roll" height="300"></canvas></div>
-    <div class="stat" id="stats" style="margin-top:6px">No notes yet.</div>
+    <div class="stat" id="stats">No notes yet.</div>
   </section>
 </main>
 
@@ -597,6 +666,15 @@ const CONFIG = {
   // This stops a note from being chopped into pieces by brief detection dropouts.
   gapFrames: 1,
 
+  // Monophonic smoothing: each single-note frame takes the most common pitch
+  // within this many frames on either side. Higher = steadier pitch, but
+  // fast melody changes can get rounded off. 3 frames is about ±140 ms.
+  smoothRadius: 3,
+
+  // Notes of the same pitch separated by a gap shorter than this (ms) are
+  // merged into one note. Fixes notes chopped by brief detection dropouts.
+  mergeGapMs: 60,
+
   // Clarity score reference level. A note's average frame level (0 to 1, relative
   // to the loudest peak in each frame) at or above this value counts as fully loud.
   // Quieter notes get a proportionally lower loudness score. Lower = more notes
@@ -604,7 +682,10 @@ const CONFIG = {
   clarityLevelRef: 0.25,
 
   // MIDI ticks per quarter note. 480 is a common, FL-compatible resolution.
-  ppq: 480
+  ppq: 480,
+
+  // Waveform detail: number of min/max columns stored for drawing.
+  waveBins: 1200
 };
 
 /* -----------------------------------------------------------------------
@@ -631,8 +712,6 @@ const CONFIG = {
                  actually detected (gaps lower this value).
      loudness  = average frame level of the note, scaled by clarityLevelRef.
      clarity   = 100 x presence x loudness.
-   A note with a steady, strong pitch scores near 100. A note that flickers
-   in and out, or is faint and buried in the mix, scores low.
    With "Hide unclear notes" on, notes scoring below the Clarity threshold
    are removed from the preview and the MIDI export. They still appear as
    dim outlines in the piano roll so you can see what was filtered out.
@@ -649,25 +728,38 @@ const dom = {
   download: $('download'), status: $('status'), roll: $('roll'),
   rollWrap: $('roll-wrap'), stats: $('stats'), filterOn: $('filterOn'),
   clar: $('clar'), clarVal: $('clarVal'), playNotes: $('playNotes'),
-  stopBtn: $('stopBtn')
+  stopBtn: $('stopBtn'), pPlay: $('pPlay'), pBack: $('pBack'), pFwd: $('pFwd'),
+  pTime: $('pTime'), pTitle: $('pTitle')
 };
 
 const ROW_H = 12;              // piano roll row height in CSS pixels
 let audioData = null;          // { samples: Float32Array (mono), sr, duration }
 let audioURL = null;
+let waveData = null;           // { mins, maxs, bins } for the waveform drawing
 let allNotes = [];             // every detected note, with clarity score
 let notes = [];                // notes currently shown, previewed and exported
 let baseName = 'extracted';
 let pxPerSec = 100;            // piano roll horizontal scale
-let cursorSec = 0;             // start point set by clicking the roll
+let cursorSec = 0;             // start point set by clicking the roll or waveform
 let preview = null;            // active synth preview state, or null
+let scrubbing = false;         // true while the finger or mouse drags the waveform
 
 const setStatus = msg => dom.status.textContent = msg;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+function fmtTime(s) {
+  if (!isFinite(s) || s < 0) s = 0;
+  const m = Math.floor(s / 60), sec = Math.floor(s % 60);
+  return m + ':' + String(sec).padStart(2, '0');
+}
 
 /* =====================================================================
    Audio loading and decoding
    ===================================================================== */
 dom.drop.addEventListener('click', () => dom.file.click());
+dom.drop.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); dom.file.click(); }
+});
 dom.file.addEventListener('change', () => dom.file.files[0] && loadFile(dom.file.files[0]));
 ['dragenter', 'dragover'].forEach(ev => dom.drop.addEventListener(ev, e => {
   e.preventDefault(); dom.drop.classList.add('over');
@@ -686,8 +778,10 @@ async function loadFile(file) {
     return;
   }
   stopPreview();
+  dom.player.pause();
   baseName = file.name.replace(/\.[^.]+$/, '');
   dom.fileName.textContent = file.name;
+  dom.pTitle.textContent = file.name;
 
   if (audioURL) URL.revokeObjectURL(audioURL);
   audioURL = URL.createObjectURL(file);
@@ -700,11 +794,18 @@ async function loadFile(file) {
     ctx.close();
     const samples = mixToMono(buf);
     audioData = { samples, sr: buf.sampleRate, duration: buf.duration };
-    drawWaveform(samples);
+    waveData = computePeaks(samples, CONFIG.waveBins);
+
+    dom.pPlay.disabled = false;
+    dom.pBack.disabled = false;
+    dom.pFwd.disabled = false;
     dom.analyze.disabled = false;
+
     allNotes = [];
     notes = [];
     cursorSec = 0;
+    resizeWave();
+    syncPlayerUI();
     refreshNotes();
     setStatus('Ready. Choose a mode and press Analyze.');
   } catch (err) {
@@ -724,29 +825,173 @@ function mixToMono(buf) {
 }
 
 /* =====================================================================
-   Waveform
+   Custom player: transport buttons, time display and waveform seek bar
    ===================================================================== */
-function drawWaveform(samples) {
-  const c = dom.wave, dpr = window.devicePixelRatio || 1;
-  c.width = c.clientWidth * dpr;
-  c.height = c.clientHeight * dpr;
-  const g = c.getContext('2d');
-  g.clearRect(0, 0, c.width, c.height);
-  const W = c.width, H = c.height, mid = H / 2;
-  const step = Math.max(1, Math.ceil(samples.length / W));
-  g.fillStyle = '#3ec1d3';
-  for (let x = 0; x < W; x++) {
+function setPlayIcon(playing) {
+  dom.pPlay.classList.toggle('is-playing', playing);
+  dom.pPlay.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+}
+
+function togglePlay() {
+  if (!audioURL) return;
+  if (dom.player.paused) {
+    stopPreview();
+    dom.player.play().catch(err => setStatus('Playback failed: ' + err.message));
+  } else {
+    dom.player.pause();
+  }
+}
+
+function seekTo(t) {
+  if (!audioData) return;
+  const clampedT = clamp(t, 0, audioData.duration);
+  dom.player.currentTime = clampedT;
+  cursorSec = clampedT;
+  syncPlayerUI();
+  if (!preview) drawRoll(clampedT);
+}
+
+function skipBy(sec) {
+  if (!audioData) return;
+  seekTo(dom.player.currentTime + sec);
+}
+
+dom.pPlay.addEventListener('click', togglePlay);
+dom.pBack.addEventListener('click', () => skipBy(-5));
+dom.pFwd.addEventListener('click', () => skipBy(5));
+
+// Reduce the samples to min/max columns so the waveform redraws quickly.
+function computePeaks(samples, bins) {
+  const mins = new Float32Array(bins), maxs = new Float32Array(bins);
+  const step = samples.length / bins;
+  for (let b = 0; b < bins; b++) {
+    const s0 = Math.floor(b * step);
+    const s1 = Math.max(s0 + 1, Math.floor((b + 1) * step));
     let lo = 1, hi = -1;
-    const s0 = x * step, s1 = Math.min(samples.length, s0 + step);
-    for (let i = s0; i < s1; i++) {
+    for (let i = s0; i < s1 && i < samples.length; i++) {
       const v = samples[i];
       if (v < lo) lo = v;
       if (v > hi) hi = v;
     }
-    if (hi < lo) continue;
-    g.fillRect(x, mid + lo * mid * 0.95, 1, Math.max(1, (hi - lo) * mid * 0.95));
+    mins[b] = lo > hi ? 0 : lo;
+    maxs[b] = lo > hi ? 0 : hi;
   }
+  return { mins, maxs, bins };
 }
+
+function currentProgress() {
+  return audioData && audioData.duration > 0
+    ? clamp(dom.player.currentTime / audioData.duration, 0, 1)
+    : 0;
+}
+
+function resizeWave() {
+  const c = dom.wave, dpr = window.devicePixelRatio || 1;
+  const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
+  if (c.width !== w) c.width = w;
+  if (c.height !== h) c.height = h;
+  drawWave(currentProgress());
+}
+
+// Played part of the waveform is orange; unplayed part is grey; a white line marks the position.
+function drawWave(progress) {
+  const c = dom.wave, g = c.getContext('2d');
+  const W = c.width, H = c.height, mid = H / 2;
+  g.clearRect(0, 0, W, H);
+
+  if (!waveData) {
+    g.fillStyle = '#3a3f48';
+    g.fillRect(0, mid, W, 1);
+    return;
+  }
+
+  const { mins, maxs, bins } = waveData;
+  const colW = W / bins, amp = mid * 0.9;
+  for (let i = 0; i < bins; i++) {
+    const played = (i + 0.5) / bins <= progress;
+    g.fillStyle = played ? '#ff8a1f' : '#4f5862';
+    const top = mid - maxs[i] * amp;
+    const h = Math.max(1, (maxs[i] - mins[i]) * amp);
+    g.fillRect(i * colW, top, Math.max(1, colW - 1), h);
+  }
+
+  g.fillStyle = '#ffffff';
+  g.fillRect(Math.round(progress * W) - 1, 0, 2, H);
+}
+
+// Seeking with mouse or finger. Starting a seek stops any note preview.
+function scrubFromEvent(e) {
+  const r = dom.wave.getBoundingClientRect();
+  const frac = clamp((e.clientX - r.left) / r.width, 0, 1);
+  seekTo(frac * (audioData ? audioData.duration : 0));
+}
+
+dom.wave.addEventListener('pointerdown', e => {
+  if (!audioData) return;
+  stopPreview();
+  scrubbing = true;
+  dom.wave.setPointerCapture(e.pointerId);
+  scrubFromEvent(e);
+});
+dom.wave.addEventListener('pointermove', e => {
+  if (scrubbing) scrubFromEvent(e);
+});
+['pointerup', 'pointercancel'].forEach(ev =>
+  dom.wave.addEventListener(ev, () => { scrubbing = false; }));
+
+// Keyboard support for the waveform seek bar.
+dom.wave.addEventListener('keydown', e => {
+  if (!audioData) return;
+  if (e.key === 'ArrowLeft') { skipBy(-5); e.preventDefault(); }
+  else if (e.key === 'ArrowRight') { skipBy(5); e.preventDefault(); }
+  else if (e.key === 'Home') { seekTo(0); e.preventDefault(); }
+  else if (e.key === 'End') { seekTo(audioData.duration); e.preventDefault(); }
+  else if (e.key === ' ' || e.key === 'Enter') { togglePlay(); e.preventDefault(); }
+});
+
+// Keep the waveform crisp and correctly sized when the layout changes.
+if ('ResizeObserver' in window) {
+  new ResizeObserver(() => resizeWave()).observe(dom.wave);
+}
+
+// Update time text, waveform and ARIA value for the current playback position.
+function syncPlayerUI() {
+  const dur = audioData ? audioData.duration : 0;
+  const cur = dom.player.currentTime || 0;
+  dom.pTime.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
+  const p = currentProgress();
+  dom.wave.setAttribute('aria-valuenow', String(Math.round(p * 100)));
+  drawWave(p);
+}
+
+// Live playhead updates while the original audio plays.
+function playLoop() {
+  if (dom.player.paused || dom.player.ended) return;
+  cursorSec = dom.player.currentTime;
+  syncPlayerUI();
+  drawRoll(cursorSec);
+  followPlayhead(cursorSec);
+  requestAnimationFrame(playLoop);
+}
+
+dom.player.addEventListener('play', () => {
+  stopPreview();
+  setPlayIcon(true);
+  playLoop();
+});
+dom.player.addEventListener('pause', () => {
+  setPlayIcon(false);
+  syncPlayerUI();
+});
+dom.player.addEventListener('ended', () => {
+  setPlayIcon(false);
+  syncPlayerUI();
+});
+dom.player.addEventListener('loadedmetadata', syncPlayerUI);
+dom.player.addEventListener('seeked', () => {
+  syncPlayerUI();
+  drawRoll(dom.player.currentTime);
+});
 
 /* =====================================================================
    FFT (iterative radix-2, in place)
@@ -840,7 +1085,7 @@ function polyFrame(mag, maxMag, kMin, kMax, binHz, threshold) {
     }
   }
   peaks.sort((x, y) => y.m - x.m);
-  if (peaks.length > 60) peaks.length = 60; // cap work per frame
+  if (peaks.length > 60) peaks.length = 60;
 
   const kept = [];
   for (const p of peaks) {
@@ -872,7 +1117,7 @@ async function detectFrames(samples, sr, mode, threshold, onProgress) {
   const N = CONFIG.fftSize, H = CONFIG.hop;
   const fft = makeFFT(N);
   const win = new Float64Array(N);
-  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N); // Hann
+  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
   const re = new Float64Array(N), im = new Float64Array(N), mag = new Float64Array(N / 2);
   const binHz = sr / N;
   const kMin = Math.max(2, Math.floor(CONFIG.minFreq / binHz));
@@ -903,21 +1148,20 @@ async function detectFrames(samples, sr, mode, threshold, onProgress) {
 }
 
 /* Groups per-frame detections into continuous notes, applies the gap
-   tolerance (CONFIG.gapFrames), drops notes shorter than minSec, and
-   computes each surviving note's clarity score (0 to 100). */
+   tolerance (CONFIG.gapFrames), and computes each note's clarity score. */
 function buildNotes(frames, sr, minSec) {
   const H = CONFIG.hop;
   const out = [];
-  const active = new Map(); // midi -> { start, last, vel, count, levelSum } in frame indices
+  const active = new Map();
 
   const close = (midi, a) => {
     const start = a.start * H / sr;
     const end = a.last * H / sr + H / sr;
     if (end - start < minSec) return;
 
-    const span = a.last - a.start + 1;               // frames from start to end
-    const presence = a.count / span;                 // share of frames with a detection
-    const meanLevel = a.levelSum / a.count;          // average loudness
+    const span = a.last - a.start + 1;
+    const presence = a.count / span;
+    const meanLevel = a.levelSum / a.count;
     const loudness = Math.min(1, meanLevel / CONFIG.clarityLevelRef);
     const conf = Math.round(100 * presence * loudness);
 
@@ -945,6 +1189,69 @@ function buildNotes(frames, sr, minSec) {
 
   out.sort((x, y) => x.start - y.start || x.midi - y.midi);
   return out;
+}
+
+/* =====================================================================
+   Anomaly smoothing
+   Three passes clean up detection glitches:
+     1. Monophonic pitch vote: each single-note frame adopts the most common
+        pitch in its neighborhood. This removes one-frame blips and octave
+        flips, which are the most common errors.
+     2. Note merging: same-pitch notes separated by a tiny gap are joined.
+     3. Minimum length: notes shorter than the Min note length are dropped.
+   ===================================================================== */
+function smoothMonoFrames(frames, radius) {
+  const out = new Array(frames.length);
+  for (let i = 0; i < frames.length; i++) {
+    const cur = frames[i];
+    // Silence and chords pass through untouched.
+    if (cur.length !== 1) { out[i] = cur; continue; }
+
+    const counts = new Map();
+    const lo = Math.max(0, i - radius), hi = Math.min(frames.length - 1, i + radius);
+    for (let j = lo; j <= hi; j++) {
+      const f = frames[j];
+      if (f.length === 1) counts.set(f[0].midi, (counts.get(f[0].midi) || 0) + 1);
+    }
+
+    // Start from this frame's own pitch so ties keep the original value.
+    let best = cur[0].midi, bestN = counts.get(best) || 0;
+    for (const [midi, n] of counts) {
+      if (n > bestN) { best = midi; bestN = n; }
+    }
+    out[i] = [{ ...cur[0], midi: best }];
+  }
+  return out;
+}
+
+function cleanNotes(list, mergeSec, minSec) {
+  // Group notes by pitch so only same-pitch neighbors get merged.
+  const byPitch = new Map();
+  for (const n of list) {
+    if (!byPitch.has(n.midi)) byPitch.set(n.midi, []);
+    byPitch.get(n.midi).push({ ...n });
+  }
+
+  const merged = [];
+  for (const arr of byPitch.values()) {
+    arr.sort((a, b) => a.start - b.start);
+    let cur = null;
+    for (const n of arr) {
+      if (cur && n.start - cur.end <= mergeSec) {
+        cur.end = Math.max(cur.end, n.end);
+        cur.vel = Math.max(cur.vel, n.vel);
+        cur.conf = Math.max(cur.conf, n.conf);
+      } else {
+        if (cur) merged.push(cur);
+        cur = { ...n };
+      }
+    }
+    if (cur) merged.push(cur);
+  }
+
+  return merged
+    .filter(n => n.end - n.start >= minSec)
+    .sort((x, y) => x.start - y.start || x.midi - y.midi);
 }
 
 /* =====================================================================
@@ -1000,7 +1307,16 @@ async function runAnalysis() {
   setStatus('Analyzing…');
   const frames = await detectFrames(audioData.samples, audioData.sr, mode, threshold,
     p => setStatus(`Analyzing… ${Math.round(p * 100)}%`));
-  allNotes = buildNotes(frames, audioData.sr, minSec);
+
+  // Smooth the per-frame results before grouping them into notes.
+  const cleanFrames = mode === 'mono'
+    ? smoothMonoFrames(frames, CONFIG.smoothRadius)
+    : frames;
+
+  // Group into notes (minimum length is applied after merging instead),
+  // then merge same-pitch fragments and drop anything still too short.
+  const rawNotes = buildNotes(cleanFrames, audioData.sr, 0);
+  allNotes = cleanNotes(rawNotes, CONFIG.mergeGapMs / 1000, minSec);
 
   dom.analyze.disabled = false;
   refreshNotes();
@@ -1025,7 +1341,7 @@ function startPreview(fromSec) {
   if (!notes.length) return;
 
   const endSec = Math.max(...notes.map(n => n.end));
-  if (fromSec >= endSec) fromSec = 0;   // restart from the top if the cursor is past the end
+  if (fromSec >= endSec) fromSec = 0;
 
   dom.player.pause();
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -1033,7 +1349,7 @@ function startPreview(fromSec) {
   master.gain.value = 0.3;
   master.connect(ctx.destination);
 
-  const t0 = ctx.currentTime + 0.08;    // small lead-in so the first note isn't clipped
+  const t0 = ctx.currentTime + 0.08;
   for (const n of notes) {
     if (n.end <= fromSec) continue;
     const s = Math.max(n.start, fromSec);
@@ -1120,12 +1436,12 @@ function drawRoll(playhead = -1) {
     lo -= 2; hi += 2;
   }
   const dur = Math.max(endMax, audioData ? audioData.duration : 0, 4);
-  pxPerSec = Math.max(12, Math.min(100, 30000 / dur)); // keeps canvas under browser size limits
+  pxPerSec = Math.max(12, Math.min(100, 30000 / dur));
 
   const rows = hi - lo + 1;
   const W = Math.max(dom.rollWrap.clientWidth, Math.ceil(dur * pxPerSec) + 20);
   const H = rows * ROW_H;
-  if (c.width !== W) c.width = W;     // resizing resets the canvas, so only do it when needed
+  if (c.width !== W) c.width = W;
   if (c.height !== H) c.height = H;
   c.style.width = W + 'px';
 
@@ -1150,7 +1466,7 @@ function drawRoll(playhead = -1) {
     }
   }
 
-  // Beat grid (bright line every bar of 4 beats).
+  // Beat grid (brighter line every bar of 4 beats).
   const beat = 60 / (+dom.bpm.value || 120);
   for (let i = 0; i * beat < dur; i++) {
     g.fillStyle = i % 4 === 0 ? '#4a505a' : '#2a2e35';
@@ -1193,29 +1509,16 @@ function drawRoll(playhead = -1) {
   }
 }
 
-// Click the piano roll to set the start point. Seeks the original audio and,
-// if a preview is running, restarts the preview from the clicked spot.
+// Tap the piano roll to set the start point. Seeks the original audio and,
+// if a preview is running, restarts the preview from the tapped spot.
 dom.roll.addEventListener('click', e => {
   const r = dom.roll.getBoundingClientRect();
-  const t = (e.clientX - r.left) / pxPerSec;
-  cursorSec = Math.max(0, t);
-  if (audioURL) dom.player.currentTime = cursorSec;
-  if (preview) startPreview(cursorSec);
-  else drawRoll(cursorSec);
+  const t = Math.max(0, (e.clientX - r.left) / pxPerSec);
+  cursorSec = t;
+  if (audioURL) dom.player.currentTime = t;
+  if (preview) startPreview(t);
+  else { syncPlayerUI(); drawRoll(t); }
 });
-
-// Animate the playhead while the original audio plays.
-const animate = () => {
-  cursorSec = dom.player.currentTime;
-  drawRoll(dom.player.currentTime);
-  followPlayhead(dom.player.currentTime);
-  if (!dom.player.paused && !dom.player.ended) requestAnimationFrame(animate);
-};
-dom.player.addEventListener('play', () => {
-  stopPreview();
-  animate();
-});
-dom.player.addEventListener('seeked', () => drawRoll(dom.player.currentTime));
 
 /* =====================================================================
    MIDI export (Standard MIDI File, format 0, single track)
@@ -1274,6 +1577,9 @@ dom.download.addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
+// Initial draw.
+setPlayIcon(false);
+resizeWave();
 drawRoll();
 </script>
 </body>
