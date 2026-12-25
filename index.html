@@ -265,6 +265,17 @@
 
   #bpm { width: 96px; }
 
+  select {
+    background: #15171a;
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 8px;
+    font: inherit;
+    font-size: 16px;
+    min-height: var(--tap);
+  }
+
   /* ===================================================================
      BUTTONS
      =================================================================== */
@@ -437,11 +448,6 @@
 
   #stats { margin-top: 8px; }
 
-  #playNotes,
-  #stopBtn {
-    flex: 1 1 140px;
-  }
-
   /* ===================================================================
      PHONES (below 600px)
      =================================================================== */
@@ -484,9 +490,6 @@
     .actions button { flex: 1 1 100%; }
 
     #status { flex-basis: 100%; }
-
-    #playNotes,
-    #stopBtn { flex: 1 1 100%; }
 
     #roll-wrap { max-height: 50vh; }
   }
@@ -593,6 +596,12 @@
   <section class="panel">
     <h2>Extraction Settings</h2>
     <div class="row">
+      <label class="radio"><input type="radio" name="style" value="exact">
+        Exact (keep what was played or sung)</label>
+      <label class="radio"><input type="radio" name="style" value="approx" checked>
+        Approximate (fix pitch and timing)</label>
+    </div>
+    <div class="row">
       <label class="radio"><input type="radio" name="mode" value="mono" checked>
         Monophonic (melody, vocals, bassline)</label>
       <label class="radio"><input type="radio" name="mode" value="poly">
@@ -607,7 +616,7 @@
         <input type="range" id="minLen" min="20" max="500" value="80">
         <span id="minLenVal" class="stat"></span>
       </label>
-      <label>BPM <input type="number" id="bpm" min="30" max="300" value="120"></label>
+      <label>BPM <input type="number" id="bpm" min="30" max="300" placeholder="Auto"></label>
     </div>
     <div class="divider"></div>
     <div class="row">
@@ -637,12 +646,20 @@
   </section>
 
   <section class="panel">
-    <h2>Piano Roll Preview</h2>
-    <div class="row">
-      <button id="playNotes" disabled>▶ Preview notes</button>
-      <button id="stopBtn" disabled>■ Stop</button>
-      <span class="stat">Tap the roll to set the start point.</span>
-    </div>
+    <h2>MIDI Player</h2>
+    <div class="player" style="margin-bottom:10px">
+      <div class="transport">
+        <button class="icon-btn" id="mBack" disabled aria-label="MIDI back 5 seconds">−5</button>
+        <button class="icon-btn play" id="playNotes" disabled aria-label="Play MIDI">
+          <svg class="ico-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="ico-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+        </button>
+        <button class="icon-btn" id="mFwd" disabled aria-label="MIDI forward 5 seconds">+5</button>
+        <button class="icon-btn" id="stopBtn" disabled aria-label="Stop MIDI">■</button>
+        <div class="time" id="mTime">0:00 / 0:00</div>
+      </div>
+      <input type="range" id="mSeek" min="0" max="1" step="0.01" value="0" disabled aria-label="MIDI position">
+      <div class="hint">Drag the slider or tap the roll to seek.</div>
     <div id="roll-wrap"><canvas id="roll" height="300"></canvas></div>
     <div class="stat" id="stats">No notes yet.</div>
   </section>
@@ -765,11 +782,15 @@ const dom = {
   download: $('download'), status: $('status'), roll: $('roll'),
   rollWrap: $('roll-wrap'), stats: $('stats'), filterOn: $('filterOn'),
   clar: $('clar'), clarVal: $('clarVal'), playNotes: $('playNotes'),
-  stopBtn: $('stopBtn'), pPlay: $('pPlay'), pBack: $('pBack'), pFwd: $('pFwd'),
+  stopBtn: $('stopBtn'), mBack: $('mBack'), mFwd: $('mFwd'), mSeek: $('mSeek'), mTime: $('mTime'), pPlay: $('pPlay'), pBack: $('pBack'), pFwd: $('pFwd'),
   pTime: $('pTime'), pTitle: $('pTitle'), denoise: $('denoise'),
   denoiseAmt: $('denoiseAmt'), denoiseVal: $('denoiseVal')
 };
 
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const noteName = m => NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
+let autoBpm = 120;
+const getBpm = () => +dom.bpm.value || autoBpm;
 const ROW_H = 12;              // piano roll row height in CSS pixels
 let audioData = null;          // { samples: Float32Array (mono), sr, duration }
 let audioURL = null;
@@ -778,7 +799,8 @@ let allNotes = [];             // every detected note, with clarity score
 let notes = [];                // notes currently shown, previewed and exported
 let baseName = 'extracted';
 let pxPerSec = 100;            // piano roll horizontal scale
-let cursorSec = 0;             // start point set by clicking the roll or waveform
+let midiPos = 0;               // MIDI player position, independent of the audio player
+let audioRaf = 0;
 let preview = null;            // active synth preview state, or null
 let scrubbing = false;         // true while the finger or mouse drags the waveform
 
@@ -841,7 +863,9 @@ async function loadFile(file) {
 
     allNotes = [];
     notes = [];
-    cursorSec = 0;
+    autoBpm = 120;
+    dom.bpm.placeholder = 'Auto';
+    midiPos = 0;
     resizeWave();
     syncPlayerUI();
     refreshNotes();
@@ -884,9 +908,7 @@ function seekTo(t) {
   if (!audioData) return;
   const clampedT = clamp(t, 0, audioData.duration);
   dom.player.currentTime = clampedT;
-  cursorSec = clampedT;
   syncPlayerUI();
-  if (!preview) drawRoll(clampedT);
 }
 
 function skipBy(sec) {
@@ -966,7 +988,6 @@ function scrubFromEvent(e) {
 
 dom.wave.addEventListener('pointerdown', e => {
   if (!audioData) return;
-  stopPreview();
   scrubbing = true;
   dom.wave.setPointerCapture(e.pointerId);
   scrubFromEvent(e);
@@ -1004,12 +1025,10 @@ function syncPlayerUI() {
 
 // Live playhead updates while the original audio plays.
 function playLoop() {
+  cancelAnimationFrame(audioRaf);
   if (dom.player.paused || dom.player.ended) return;
-  cursorSec = dom.player.currentTime;
   syncPlayerUI();
-  drawRoll(cursorSec);
-  followPlayhead(cursorSec);
-  requestAnimationFrame(playLoop);
+  audioRaf = requestAnimationFrame(playLoop);
 }
 
 dom.player.addEventListener('play', () => {
@@ -1028,7 +1047,6 @@ dom.player.addEventListener('ended', () => {
 dom.player.addEventListener('loadedmetadata', syncPlayerUI);
 dom.player.addEventListener('seeked', () => {
   syncPlayerUI();
-  drawRoll(dom.player.currentTime);
 });
 
 /* =====================================================================
@@ -1365,6 +1383,7 @@ function cleanNotes(list, mergeSec, minSec) {
    Filtering: decides which notes are shown, previewed and exported
    ===================================================================== */
 function refreshNotes() {
+  stopPreview();
   const thr = +dom.clar.value;
   notes = dom.filterOn.checked ? allNotes.filter(n => n.conf >= thr) : allNotes.slice();
 
@@ -1372,7 +1391,9 @@ function refreshNotes() {
   dom.download.disabled = !hasNotes;
   dom.playNotes.disabled = !hasNotes;
   if (!hasNotes) stopPreview();
-  drawRoll(preview ? undefined : -1);
+  dom.stopBtn.disabled = dom.mBack.disabled = dom.mFwd.disabled = dom.mSeek.disabled = !hasNotes;
+  midiPos = Math.min(midiPos, midiEnd());
+  syncMidiUI();
 }
 
 dom.filterOn.addEventListener('change', refreshNotes);
@@ -1380,6 +1401,166 @@ dom.clar.addEventListener('input', () => {
   dom.clarVal.textContent = dom.clar.value + '%';
   refreshNotes();
 });
+
+/* =====================================================================
+   Voice (humming / singing)
+   A voice slides, wobbles (vibrato) and drifts off concert pitch, so it
+   gets a time-domain pitch tracker (McLeod method, 10 ms steps) and its
+   own note splitting instead of the FFT path.
+   ===================================================================== */
+const VOICE = {
+  rate: 16000,        // approximate analysis sample rate
+  winSec: 0.04,
+  hopSec: 0.01,
+  minHz: 70,
+  maxHz: 1100,
+  smooth: 7,          // median filter radius in frames (irons out vibrato)
+  splitSemis: 0.7,    // pitch move that starts a new note
+  splitFrames: 6,     // ...if it lasts this long
+  gapFrames: 6        // silence this long ends a note
+};
+
+const median = a => {
+  const b = [...a].sort((x, y) => x - y);
+  return b.length ? b[b.length >> 1] : 0;
+};
+
+async function trackPitch(samples, sr, onProgress) {
+  // Average blocks of samples: a cheap low-pass and speed-up.
+  const d = Math.max(1, Math.round(sr / VOICE.rate));
+  const x = new Float32Array(Math.floor(samples.length / d));
+  for (let i = 0; i < x.length; i++) {
+    let sum = 0;
+    for (let j = 0; j < d; j++) sum += samples[i * d + j];
+    x[i] = sum / d;
+  }
+  const rate = sr / d;
+  const W = Math.round(VOICE.winSec * rate), H = Math.round(VOICE.hopSec * rate);
+  const minLag = Math.floor(rate / VOICE.maxHz), maxLag = Math.ceil(rate / VOICE.minHz);
+  const nsdf = new Float64Array(maxLag + 1);
+  const frames = [];
+
+  for (let off = 0, f = 0; off + W <= x.length; off += H, f++) {
+    let energy = 0;
+    for (let i = 0; i < W; i++) energy += x[off + i] * x[off + i];
+    const rms = Math.sqrt(energy / W);
+    let midi = null, clarity = 0;
+
+    if (rms > 0.002) {
+      for (let t = 0; t <= maxLag; t++) {
+        let ac = 0, m = 0;
+        for (let i = off, end = off + W - t; i < end; i++) {
+          const a = x[i], b = x[i + t];
+          ac += a * b; m += a * a + b * b;
+        }
+        nsdf[t] = m ? 2 * ac / m : 0;
+      }
+      // Highest point of each positive lobe after the zero-lag lobe.
+      const peaks = [];
+      let t = 1, top = 0;
+      while (t < maxLag && nsdf[t] > 0) t++;
+      for (; t < maxLag; t++) {
+        if (nsdf[t] > 0) {
+          if (t >= minLag && nsdf[t] >= nsdf[t - 1] && nsdf[t] >= nsdf[t + 1] &&
+              (!top || nsdf[t] > nsdf[top])) top = t;
+        } else if (top) { peaks.push(top); top = 0; }
+      }
+      if (top) peaks.push(top);
+      if (peaks.length) {
+        const best = Math.max(...peaks.map(p => nsdf[p]));
+        const p = peaks.find(q => nsdf[q] >= 0.9 * best); // avoids octave-down errors
+        clarity = nsdf[p];
+        midi = 69 + 12 * Math.log2(rate / parabolic(nsdf, p) / 440);
+      }
+    }
+    frames.push({ rms, midi, clarity });
+    if (f % 200 === 0) {
+      onProgress(off / x.length);
+      await new Promise(r => setTimeout(r, 0));
+    }
+  }
+  return { frames, hopSec: H / rate, winSec: W / rate };
+}
+
+// One clear pitch in vocal range: humming, singing or a solo melody.
+function looksLikeVoice({ frames }) {
+  const peak = frames.reduce((m, f) => Math.max(m, f.rms), 0);
+  const loud = frames.filter(f => f.rms > peak * 0.08);
+  const voiced = loud.filter(f => f.midi !== null && f.clarity > 0.7);
+  if (!loud.length || voiced.length < loud.length * 0.5) return false;
+  const pitch = median(voiced.map(f => f.midi));
+  return median(voiced.map(f => f.clarity)) > 0.8 && pitch >= 38 && pitch <= 84;
+}
+
+function voiceNotes({ frames, hopSec, winSec }, sens, gateMult, minSec, approx) {
+  const peak = frames.reduce((m, f) => Math.max(m, f.rms), 1e-9);
+  const floor = median([...frames.map(f => f.rms)].sort((a, b) => a - b)
+    .slice(0, Math.ceil(frames.length * 0.2)));
+  const gate = Math.max(peak * 0.04, Math.min(floor * gateMult, peak * 0.25));
+  const minClarity = 0.6 + sens * 0.006;
+  const raw = frames.map(f => f.rms >= gate && f.clarity >= minClarity ? f.midi : null);
+
+  const smooth = raw.map((v, i) => v === null ? null : median(
+    raw.slice(Math.max(0, i - VOICE.smooth), i + VOICE.smooth + 1).filter(p => p !== null)));
+
+  // How far the singer sits from concert pitch (circular mean of the fractions).
+  let sx = 0, sy = 0;
+  for (const p of smooth) {
+    if (p === null) continue;
+    sx += Math.cos(2 * Math.PI * p); sy += Math.sin(2 * Math.PI * p);
+  }
+  const tuning = approx ? Math.atan2(sy, sx) / (2 * Math.PI) : 0;
+
+  const out = [];
+  let cur = null, away = [], gap = 0;
+  const close = () => {
+    if (!cur) return;
+    const ids = cur.ids;
+    const start = ids[0] * hopSec + winSec / 4;
+    const end = ids[ids.length - 1] * hopSec + winSec * 3 / 4;
+    if (end - start >= Math.max(0.08, minSec)) {
+      // Skip the scoop at the start when choosing the note's pitch.
+      const body = ids.slice(Math.floor(ids.length * 0.2));
+      const mean = k => body.reduce((s, i) => s + frames[i][k], 0) / body.length;
+      out.push({
+        midi: clamp(Math.round(median(body.map(i => smooth[i])) - tuning), 0, 127),
+        start, end,
+        vel: velocity(mean('rms') / peak),
+        conf: Math.round(100 * mean('clarity'))
+      });
+    }
+    cur = null;
+  };
+  const begin = ids => { cur = { ids, dipped: false }; };
+
+  smooth.forEach((p, i) => {
+    if (p === null) {
+      if (++gap >= VOICE.gapFrames) { close(); away = []; }
+      return;
+    }
+    gap = 0;
+    if (!cur) { begin([i]); return; }
+
+    // A dip then rise in loudness is a new syllable ("da da") on the same pitch.
+    const level = median(cur.ids.slice(-30).map(j => frames[j].rms));
+    if (frames[i].rms < level * 0.5) cur.dipped = true;
+    else if (cur.dipped && frames[i].rms > level * 0.8) { close(); away = []; begin([i]); return; }
+
+    const centre = median(cur.ids.slice(-40).map(j => smooth[j]));
+    if (Math.abs(p - centre) > VOICE.splitSemis) {
+      away.push(i);
+      if (away.length >= VOICE.splitFrames) {
+        const next = away; away = [];
+        close(); begin(next);
+      }
+    } else {
+      away = [];
+      cur.ids.push(i);
+    }
+  });
+  close();
+  return out;
+}
 
 /* =====================================================================
    Analysis flow
@@ -1400,6 +1581,99 @@ dom.clar.dispatchEvent(new Event('input'));
 
 dom.analyze.addEventListener('click', runAnalysis);
 
+/* Removes the scatter: blips, faint ghosts, stray leaps and octave errors. */
+function declutter(list, mono, approx) {
+  if (!list.length) return list;
+  const minLen = approx ? 0.14 : 0.08;
+  let out = list.filter(n => n.end - n.start >= minLen && n.conf >= (approx ? 25 : 12));
+  if (!out.length) return out;
+  const loud = median(out.map(n => n.vel));
+  out = out.filter(n => n.vel >= loud - (approx ? 18 : 30));
+  if (!mono) return out;
+
+  // Pull each note to within an octave-jump of the notes around it.
+  out = out.map((n, i) => {
+    const near = median(out.slice(Math.max(0, i - 4), i + 5).map(m => m.midi));
+    let midi = n.midi;
+    while (midi - near > 9) midi -= 12;
+    while (near - midi > 9) midi += 12;
+    return { ...n, midi };
+  });
+  // Drop short notes that leap away from both neighbours.
+  out = out.filter((n, i) => {
+    const a = out[i - 1], b = out[i + 1];
+    return !(a && b && n.end - n.start < 0.25 &&
+      Math.abs(n.midi - a.midi) > 4 && Math.abs(n.midi - b.midi) > 4);
+  });
+  return out;
+}
+
+// Tempo whose 1/8-note grid best lines up with the note starts.
+function estimateTempo(list) {
+  let best = { bpm: 120, phase: 0, score: 0 };
+  if (list.length < 4) return best;
+  for (let bpm = 70; bpm <= 170; bpm++) {
+    const step = 30 / bpm;
+    let x = 0, y = 0;
+    for (const n of list) {
+      const a = 2 * Math.PI * n.start / step;
+      x += Math.cos(a); y += Math.sin(a);
+    }
+    // Slight preference for common tempos, to avoid double or half time.
+    const score = Math.hypot(x, y) / list.length * Math.exp(-(((bpm - 110) / 90) ** 2));
+    if (score > best.score) best = { bpm, score, phase: Math.atan2(y, x) / (2 * Math.PI) * step };
+  }
+  return best;
+}
+
+function finish(found, mono, approx) {
+  let list = declutter(found, mono, approx);
+  const t = estimateTempo(list);
+  autoBpm = t.bpm;
+  dom.bpm.placeholder = `Auto (${autoBpm})`;
+  if (!approx) return list;
+  // Line the first beat up with the grid before snapping.
+  const shift = dom.bpm.value ? 0 : t.phase;
+  list = list.map(n => ({ ...n, start: Math.max(0, n.start - shift), end: n.end - shift }));
+  return tidy(list, mono);
+}
+
+const isApprox = () => document.querySelector('input[name=style]:checked').value === 'approx';
+
+/* Approximate mode: move stray notes into the best-fitting major/minor key,
+   then snap timing to 1/16 notes at the chosen BPM. */
+function tidy(list, mono) {
+  if (!list.length) return list;
+  const w = new Array(12).fill(0);
+  for (const n of list) w[n.midi % 12] += n.end - n.start;
+  const MAJOR = [0, 2, 4, 5, 7, 9, 11];
+  let scale, best = -1;
+  for (let root = 0; root < 12; root++) {
+    const pcs = MAJOR.map(i => (i + root) % 12);
+    const score = pcs.reduce((t, p) => t + w[p], 0);
+    if (score > best) { best = score; scale = pcs; }
+  }
+  const step = 60 / getBpm() / 4;
+  const out = list.map(n => {
+    let midi = n.midi;
+    if (!scale.includes(midi % 12)) midi += w[(midi + 1) % 12] > w[(midi + 11) % 12] ? 1 : -1;
+    const start = Math.round(n.start / step) * step;
+    return { ...n, midi, start, end: Math.max(start + step, Math.round(n.end / step) * step) };
+  });
+  const merged = cleanNotes(out, -0.001, 0);   // joins only overlapping same-pitch notes
+  if (!mono) return merged;
+  for (let i = 0; i + 1 < merged.length; i++)
+    merged[i].end = Math.min(merged[i].end, merged[i + 1].start);
+  return merged.filter(n => n.end > n.start);
+}
+
+// Re-run automatically when a choice changes after the first analysis.
+document.querySelectorAll('input[name=style], input[name=mode], #bpm').forEach(el =>
+  el.addEventListener('change', () => {
+    if (allNotes.length && !dom.analyze.disabled) runAnalysis();
+    else drawRoll();
+  }));
+
 async function runAnalysis() {
   if (!audioData) return;
   if (audioData.samples.length < CONFIG.fftSize) {
@@ -1416,6 +1690,27 @@ async function runAnalysis() {
 
   // Sensitivity sets the SNR gate: 1 + sensitivity x snrPerSens.
   const snrMin = 1 + (+dom.sens.value) * CONFIG.snrPerSens;
+
+  const approx = isApprox();
+  const mono = mode === 'mono';
+  if (mono) {
+    setStatus('Tracking pitch…');
+    const track = await trackPitch(audioData.samples, audioData.sr,
+      p => setStatus(`Tracking pitch… ${Math.round(p * 100)}%`));
+    if (looksLikeVoice(track)) {
+      VOICE.smooth = approx ? 8 : 2;
+      VOICE.splitFrames = approx ? 8 : 4;
+      const gateMult = dom.denoise.checked ? 1 + 0.4 * (+dom.denoiseAmt.value) : 1;
+      const found = voiceNotes(track, +dom.sens.value, gateMult, minSec, approx);
+      allNotes = finish(found, true, approx);
+      dom.analyze.disabled = false;
+      refreshNotes();
+      setStatus(allNotes.length
+        ? `Done. ${notes.length} notes shown at ${getBpm()} BPM.`
+        : 'No notes found. Try a lower sensitivity value or noise strength.');
+      return;
+    }
+  }
 
   // Noise strength 1 to 10 maps to a reference margin of 0.6 to 1.5.
   const N = CONFIG.fftSize, H = CONFIG.hop, half = N / 2;
@@ -1435,13 +1730,14 @@ async function runAnalysis() {
 
   // Smooth the per-frame results before grouping them into notes.
   const cleanFrames = mode === 'mono'
-    ? smoothMonoFrames(frames, CONFIG.smoothRadius)
+    ? smoothMonoFrames(frames, approx ? CONFIG.smoothRadius : 1)
     : frames;
 
   // Group into notes (minimum length is applied after merging instead),
   // then merge same-pitch fragments and drop anything still too short.
   const rawNotes = buildNotes(cleanFrames, audioData.sr, 0);
-  allNotes = cleanNotes(rawNotes, CONFIG.mergeGapMs / 1000, minSec);
+  allNotes = cleanNotes(rawNotes, approx ? CONFIG.mergeGapMs / 1000 : 0, minSec);
+  allNotes = finish(allNotes, mono, approx);
 
   dom.analyze.disabled = false;
   refreshNotes();
@@ -1454,7 +1750,7 @@ async function runAnalysis() {
   }
   const hidden = allNotes.length - notes.length;
   setStatus(`Done. ${notes.length} notes shown` +
-    (hidden ? `, ${hidden} hidden as unclear` : '') + ` (${modeName} mode${noiseTag}).`);
+    (hidden ? `, ${hidden} hidden as unclear` : '') + ` (${modeName} mode${noiseTag}), ${getBpm()} BPM.`);
 }
 
 /* =====================================================================
@@ -1462,15 +1758,38 @@ async function runAnalysis() {
    Each note is played as a triangle wave with a short attack and release.
    Pitch comes from MIDI number, loudness from velocity.
    ===================================================================== */
+function midiEnd() {
+  return notes.reduce((m, n) => Math.max(m, n.end), 0);
+}
+
+function syncMidiUI() {
+  const end = midiEnd();
+  dom.mSeek.max = end || 1;
+  dom.mSeek.value = midiPos;
+  dom.mTime.textContent = `${fmtTime(midiPos)} / ${fmtTime(end)}`;
+  dom.playNotes.classList.toggle('is-playing', !!preview);
+  dom.playNotes.setAttribute('aria-label', preview ? 'Pause MIDI' : 'Play MIDI');
+  drawRoll();
+}
+
+function seekMidi(t) {
+  const playing = !!preview;
+  stopPreview();
+  midiPos = clamp(t, 0, midiEnd());
+  if (playing && midiPos < midiEnd()) startPreview(midiPos);
+  else syncMidiUI();
+}
+
 function startPreview(fromSec) {
   stopPreview();
   if (!notes.length) return;
 
-  const endSec = Math.max(...notes.map(n => n.end));
+  const endSec = midiEnd();
   if (fromSec >= endSec) fromSec = 0;
 
   dom.player.pause();
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
   const master = ctx.createGain();
   master.gain.value = 0.3;
   master.connect(ctx.destination);
@@ -1500,7 +1819,6 @@ function startPreview(fromSec) {
   }
 
   preview = { ctx, t0, from: fromSec, end: endSec, raf: 0 };
-  dom.stopBtn.disabled = false;
   setStatus('Previewing notes…');
 
   const tick = () => {
@@ -1508,12 +1826,14 @@ function startPreview(fromSec) {
     const t = preview.from + Math.max(0, preview.ctx.currentTime - preview.t0);
     if (t >= preview.end + 0.1) {
       stopPreview();
+      midiPos = 0;
+      syncMidiUI();
       setStatus('Preview finished.');
       return;
     }
-    cursorSec = t;
-    drawRoll(t);
-    followPlayhead(t);
+    midiPos = Math.min(t, preview.end);
+    syncMidiUI();
+    followPlayhead(midiPos);
     preview.raf = requestAnimationFrame(tick);
   };
   tick();
@@ -1524,12 +1844,18 @@ function stopPreview() {
   cancelAnimationFrame(preview.raf);
   preview.ctx.close();
   preview = null;
-  dom.stopBtn.disabled = true;
-  drawRoll(-1);
+  syncMidiUI();
 }
 
-dom.playNotes.addEventListener('click', () => startPreview(cursorSec));
-dom.stopBtn.addEventListener('click', () => { stopPreview(); setStatus('Stopped.'); });
+dom.playNotes.addEventListener('click', () => {
+  if (preview) stopPreview();
+  else startPreview(midiPos);
+});
+dom.stopBtn.addEventListener('click', () => { stopPreview(); seekMidi(0); dom.rollWrap.scrollLeft = 0; });
+dom.mBack.addEventListener('click', () => seekMidi(midiPos - 5));
+dom.mFwd.addEventListener('click', () => seekMidi(midiPos + 5));
+dom.mSeek.addEventListener('input', () => { seekMidi(+dom.mSeek.value); followPlayhead(midiPos); });
+window.addEventListener('resize', () => drawRoll());
 
 // Keep the piano roll scrolled so the playhead stays on screen.
 function followPlayhead(t) {
@@ -1542,10 +1868,8 @@ function followPlayhead(t) {
 /* =====================================================================
    Piano roll
    ===================================================================== */
-const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-const noteName = m => NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
 
-function drawRoll(playhead = -1) {
+function drawRoll(playhead = midiPos) {
   const c = dom.roll, g = c.getContext('2d');
   const thr = +dom.clar.value;
   const hideUnclear = dom.filterOn.checked;
@@ -1593,7 +1917,7 @@ function drawRoll(playhead = -1) {
   }
 
   // Beat grid (brighter line every bar of 4 beats).
-  const beat = 60 / (+dom.bpm.value || 120);
+  const beat = 60 / getBpm();
   for (let i = 0; i * beat < dur; i++) {
     g.fillStyle = i % 4 === 0 ? '#4a505a' : '#2a2e35';
     g.fillRect(Math.round(i * beat * pxPerSec), 0, 1, H);
@@ -1640,10 +1964,7 @@ function drawRoll(playhead = -1) {
 dom.roll.addEventListener('click', e => {
   const r = dom.roll.getBoundingClientRect();
   const t = Math.max(0, (e.clientX - r.left) / pxPerSec);
-  cursorSec = t;
-  if (audioURL) dom.player.currentTime = t;
-  if (preview) startPreview(t);
-  else { syncPlayerUI(); drawRoll(t); }
+  seekMidi(t);
 });
 
 /* =====================================================================
@@ -1690,7 +2011,7 @@ function buildMidi(list, bpm, ppq) {
 
 dom.download.addEventListener('click', () => {
   if (!notes.length) return;
-  const bpm = +dom.bpm.value || 120;
+  const bpm = getBpm();
   const bytes = buildMidi(notes, bpm, CONFIG.ppq);
   const blob = new Blob([bytes], { type: 'audio/midi' });
   const url = URL.createObjectURL(blob);
