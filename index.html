@@ -794,6 +794,8 @@ const getBpm = () => +dom.bpm.value || autoBpm;
 const ROW_H = 12;              // piano roll row height in CSS pixels
 let audioData = null;          // { samples: Float32Array (mono), sr, duration }
 let audioURL = null;
+let audioContext = null, decodedBuffer = null, audioSource = null;
+let audioPlaying = false, audioOffset = 0, audioStartedAt = 0;
 let waveData = null;           // { mins, maxs, bins } for the waveform drawing
 let allNotes = [];             // every detected note, with clarity score
 let notes = [];                // notes currently shown, previewed and exported
@@ -838,20 +840,23 @@ async function loadFile(file) {
     return;
   }
   stopPreview();
-  dom.player.pause();
+  stopOriginalAudio();
+  dom.player.removeAttribute('src');
   baseName = file.name.replace(/\.[^.]+$/, '');
   dom.fileName.textContent = file.name;
   dom.pTitle.textContent = file.name;
 
   if (audioURL) URL.revokeObjectURL(audioURL);
   audioURL = URL.createObjectURL(file);
-  dom.player.src = audioURL;
 
   setStatus('Decoding audio…');
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const buf = await ctx.decodeAudioData(await file.arrayBuffer());
-    ctx.close();
+    // Decode once and play the decoded buffer through Web Audio. This avoids
+    // relying on the browser's separate HTMLMediaElement codec support.
+    audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+    const buf = await audioContext.decodeAudioData(await file.arrayBuffer());
+    decodedBuffer = buf;
+    audioOffset = 0; audioPlaying = false;
     const samples = mixToMono(buf);
     audioData = { samples, sr: buf.sampleRate, duration: buf.duration };
     waveData = computePeaks(samples, CONFIG.waveBins);
@@ -894,26 +899,45 @@ function setPlayIcon(playing) {
   dom.pPlay.setAttribute('aria-label', playing ? 'Pause' : 'Play');
 }
 
-function togglePlay() {
-  if (!audioURL) return;
-  if (dom.player.paused) {
-    stopPreview();
-    dom.player.play().catch(err => setStatus('Playback failed: ' + err.message));
-  } else {
-    dom.player.pause();
-  }
+function originalTime() {
+  if (!audioPlaying || !audioContext) return audioOffset;
+  return Math.min(audioData?.duration || 0, audioOffset + audioContext.currentTime - audioStartedAt);
+}
+
+function stopOriginalAudio() {
+  if (audioSource) { try { audioSource.stop(); } catch (_) {} audioSource.disconnect(); audioSource = null; }
+  audioPlaying = false;
+  if (audioData) audioOffset = Math.min(audioOffset, audioData.duration);
+  cancelAnimationFrame(audioRaf);
+  setPlayIcon(false);
+}
+
+async function togglePlay() {
+  if (!decodedBuffer || !audioData) return;
+  stopPreview();
+  if (audioPlaying) { audioOffset = originalTime(); stopOriginalAudio(); syncPlayerUI(); return; }
+  if (audioOffset >= audioData.duration) audioOffset = 0;
+  try {
+    await audioContext.resume();
+    const src = audioContext.createBufferSource();
+    src.buffer = decodedBuffer; src.connect(audioContext.destination);
+    src.onended = () => { if (audioSource === src) { audioOffset = 0; stopOriginalAudio(); syncPlayerUI(); } };
+    audioSource = src; audioStartedAt = audioContext.currentTime; audioPlaying = true;
+    src.start(0, audioOffset); setPlayIcon(true); playLoop();
+  } catch (err) { setStatus('Playback failed: ' + err.message); stopOriginalAudio(); }
 }
 
 function seekTo(t) {
   if (!audioData) return;
-  const clampedT = clamp(t, 0, audioData.duration);
-  dom.player.currentTime = clampedT;
+  const wasPlaying = audioPlaying;
+  audioOffset = clamp(t, 0, audioData.duration);
+  if (wasPlaying) { stopOriginalAudio(); togglePlay(); }
   syncPlayerUI();
 }
 
 function skipBy(sec) {
   if (!audioData) return;
-  seekTo(dom.player.currentTime + sec);
+  seekTo(originalTime() + sec);
 }
 
 dom.pPlay.addEventListener('click', togglePlay);
@@ -941,7 +965,7 @@ function computePeaks(samples, bins) {
 
 function currentProgress() {
   return audioData && audioData.duration > 0
-    ? clamp(dom.player.currentTime / audioData.duration, 0, 1)
+    ? clamp(originalTime() / audioData.duration, 0, 1)
     : 0;
 }
 
@@ -1016,7 +1040,7 @@ if ('ResizeObserver' in window) {
 // Update time text, waveform and ARIA value for the current playback position.
 function syncPlayerUI() {
   const dur = audioData ? audioData.duration : 0;
-  const cur = dom.player.currentTime || 0;
+  const cur = originalTime();
   dom.pTime.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
   const p = currentProgress();
   dom.wave.setAttribute('aria-valuenow', String(Math.round(p * 100)));
@@ -1026,28 +1050,12 @@ function syncPlayerUI() {
 // Live playhead updates while the original audio plays.
 function playLoop() {
   cancelAnimationFrame(audioRaf);
-  if (dom.player.paused || dom.player.ended) return;
+  if (!audioPlaying) return;
   syncPlayerUI();
   audioRaf = requestAnimationFrame(playLoop);
 }
 
-dom.player.addEventListener('play', () => {
-  stopPreview();
-  setPlayIcon(true);
-  playLoop();
-});
-dom.player.addEventListener('pause', () => {
-  setPlayIcon(false);
-  syncPlayerUI();
-});
-dom.player.addEventListener('ended', () => {
-  setPlayIcon(false);
-  syncPlayerUI();
-});
-dom.player.addEventListener('loadedmetadata', syncPlayerUI);
-dom.player.addEventListener('seeked', () => {
-  syncPlayerUI();
-});
+
 
 /* =====================================================================
    FFT (iterative radix-2, in place)
@@ -1762,14 +1770,14 @@ function midiEnd() {
   return notes.reduce((m, n) => Math.max(m, n.end), 0);
 }
 
-function syncMidiUI() {
+function syncMidiUI(redraw = true) {
   const end = midiEnd();
   dom.mSeek.max = end || 1;
   dom.mSeek.value = midiPos;
   dom.mTime.textContent = `${fmtTime(midiPos)} / ${fmtTime(end)}`;
   dom.playNotes.classList.toggle('is-playing', !!preview);
   dom.playNotes.setAttribute('aria-label', preview ? 'Pause MIDI' : 'Play MIDI');
-  drawRoll();
+  if (redraw) drawRoll();
 }
 
 function seekMidi(t) {
@@ -1780,6 +1788,8 @@ function seekMidi(t) {
   else syncMidiUI();
 }
 
+let midiContext = null;
+
 function startPreview(fromSec) {
   stopPreview();
   if (!notes.length) return;
@@ -1787,14 +1797,16 @@ function startPreview(fromSec) {
   const endSec = midiEnd();
   if (fromSec >= endSec) fromSec = 0;
 
-  dom.player.pause();
-  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  stopOriginalAudio();
+  midiContext ||= new (window.AudioContext || window.webkitAudioContext)();
+  const ctx = midiContext;
   ctx.resume();
   const master = ctx.createGain();
   master.gain.value = 0.3;
   master.connect(ctx.destination);
 
   const t0 = ctx.currentTime + 0.08;
+  const sources = [];
   for (const n of notes) {
     if (n.end <= fromSec) continue;
     const s = Math.max(n.start, fromSec);
@@ -1816,9 +1828,10 @@ function startPreview(fromSec) {
     env.connect(master);
     osc.start(when);
     osc.stop(when + dur + 0.02);
+    sources.push(osc);
   }
 
-  preview = { ctx, t0, from: fromSec, end: endSec, raf: 0 };
+  preview = { ctx, t0, from: fromSec, end: endSec, raf: 0, sources };
   setStatus('Previewing notes…');
 
   const tick = () => {
@@ -1832,7 +1845,8 @@ function startPreview(fromSec) {
       return;
     }
     midiPos = Math.min(t, preview.end);
-    syncMidiUI();
+    syncMidiUI(false);
+    if (Math.floor(t * 8) !== Math.floor((t - 0.02) * 8)) drawRoll();
     followPlayhead(midiPos);
     preview.raf = requestAnimationFrame(tick);
   };
@@ -1842,7 +1856,7 @@ function startPreview(fromSec) {
 function stopPreview() {
   if (!preview) return;
   cancelAnimationFrame(preview.raf);
-  preview.ctx.close();
+  for (const source of preview.sources) { try { source.stop(); } catch (_) {} }
   preview = null;
   syncMidiUI();
 }
@@ -1856,6 +1870,7 @@ dom.mBack.addEventListener('click', () => seekMidi(midiPos - 5));
 dom.mFwd.addEventListener('click', () => seekMidi(midiPos + 5));
 dom.mSeek.addEventListener('input', () => { seekMidi(+dom.mSeek.value); followPlayhead(midiPos); });
 window.addEventListener('resize', () => drawRoll());
+window.addEventListener('pagehide', () => { if (midiContext) midiContext.close(); if (audioContext) audioContext.close(); });
 
 // Keep the piano roll scrolled so the playhead stays on screen.
 function followPlayhead(t) {
